@@ -1,10 +1,9 @@
 require('dotenv').config();
-const { Pool } = require('pg');
+const { getDatabase } = require('@netlify/database');
 const bcrypt = require('bcrypt');
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-});
+// Run with `netlify dev:exec node seed.js` so the Netlify Database connection is available
+const pool = getDatabase().pool;
 
 async function seed() {
   try {

@@ -1,6 +1,6 @@
 require('dotenv').config();
 const express = require('express');
-const { Pool } = require('pg');
+const { getDatabase } = require('@netlify/database');
 const cors = require('cors');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
@@ -13,102 +13,30 @@ app.use(express.json());
 app.use(cors());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// PostgreSQL Database Connection Pool
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ...(process.env.NETLIFY && { ssl: { rejectUnauthorized: false } }),
-});
-// --- AUTOMATIC DATABASE & ADMIN INITIALIZATION ---
+// Netlify Database (managed Postgres). The connection is configured automatically
+// on Netlify and under `netlify dev`. Tables are created by the SQL migrations in
+// netlify/database/migrations, which Netlify applies on every deploy.
+const pool = getDatabase().pool;
+
+// --- DEFAULT ADMIN INITIALIZATION ---
 async function initializeDatabase() {
   try {
-    // 1. Enable UUID extension
-    await pool.query('CREATE EXTENSION IF NOT EXISTS "uuid-ossp";');
-
-    // 2. Create custom ENUM types safely
-    await pool.query(`
-      DO $$ BEGIN
-        CREATE TYPE user_role AS ENUM ('ADMIN', 'STAFF');
-      EXCEPTION
-        WHEN duplicate_object THEN null;
-      END $$;
-    `);
-
-    await pool.query(`
-      DO $$ BEGIN
-        CREATE TYPE coupon_suffix AS ENUM ('FS', 'BL');
-      EXCEPTION
-        WHEN duplicate_object THEN null;
-      END $$;
-    `);
-
-    // 3. Create Users Table
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS users (
-        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-        name VARCHAR(100) NOT NULL,
-        email VARCHAR(150) UNIQUE NOT NULL,
-        password_hash VARCHAR(255) NOT NULL,
-        role user_role NOT NULL DEFAULT 'STAFF',
-        is_active BOOLEAN DEFAULT TRUE,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-
-    // 4. Create Coupons Table
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS coupons (
-        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-        code VARCHAR(50) UNIQUE NOT NULL,
-        offer_details TEXT NOT NULL, 
-        terms_and_conditions TEXT,
-        max_uses INT NOT NULL DEFAULT 1,
-        current_uses INT NOT NULL DEFAULT 0,
-        cooldown_days INT DEFAULT 0, 
-        last_redeemed_at TIMESTAMP WITH TIME ZONE,
-        expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
-        suffix coupon_suffix NOT NULL,
-        is_active BOOLEAN DEFAULT TRUE,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-
-    // 5. Create Redemption Logs Table
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS redemption_logs (
-        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-        coupon_id UUID REFERENCES coupons(id) ON DELETE CASCADE,
-        coupon_code VARCHAR(50) NOT NULL,
-        staff_id UUID REFERENCES users(id) ON DELETE SET NULL,
-        staff_name VARCHAR(100) NOT NULL,
-        customer_name VARCHAR(100) DEFAULT 'Anonymous',
-        redeemed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-
-    // 6. Ensure Default Admin Account Exists with fresh bcrypt hash
+    // Ensure the default admin account exists (only created when missing)
     const adminEmail = 'admin@chickennation.com';
-    const salt = await bcrypt.genSalt(10);
-    const defaultPasswordHash = await bcrypt.hash('password123', salt);
-
-    const userCheck = await pool.query('SELECT * FROM users WHERE email = $1', [adminEmail]);
+    const userCheck = await pool.query('SELECT id FROM users WHERE email = $1', [adminEmail]);
 
     if (userCheck.rows.length === 0) {
+      const defaultPasswordHash = await bcrypt.hash('password123', 10);
       await pool.query(
         `INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4)`,
         ['Super Admin', adminEmail, defaultPasswordHash, 'ADMIN']
       );
-      console.log('✅ Default admin account created: admin@chickennation.com / password123');
-    } else {
-      // Update existing admin password to guarantee password123 works
-      await pool.query(
-        `UPDATE users SET password_hash = $1 WHERE email = $2`,
-        [defaultPasswordHash, adminEmail]
-      );
-      console.log('✅ Admin password verified and reset to password123');
+      console.log('✅ Default admin account created: admin@chickennation.com');
     }
-
+    return true;
   } catch (err) {
     console.error('❌ Error initializing database:', err.message);
+    return false;
   }
 }
 
@@ -270,21 +198,29 @@ app.post('/api/coupons/redeem', verifyAuth, async (req, res) => {
       }
     }
 
-    // 6. Execute Transaction
-    await pool.query('BEGIN');
-    await pool.query(
-      `UPDATE coupons 
-       SET current_uses = current_uses + 1, last_redeemed_at = NOW() 
-       WHERE id = $1`,
-      [c.id]
-    );
+    // 6. Execute Transaction (all statements on one connection)
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE coupons 
+         SET current_uses = current_uses + 1, last_redeemed_at = NOW() 
+         WHERE id = $1`,
+        [c.id]
+      );
 
-    await pool.query(
-      `INSERT INTO redemption_logs (coupon_id, coupon_code, staff_id, staff_name, customer_name) 
-       VALUES ($1, $2, $3, $4, $5)`,
-      [c.id, c.code, req.user.id, req.user.name, customerName || 'Anonymous']
-    );
-    await pool.query('COMMIT');
+      await client.query(
+        `INSERT INTO redemption_logs (coupon_id, coupon_code, staff_id, staff_name, customer_name) 
+         VALUES ($1, $2, $3, $4, $5)`,
+        [c.id, c.code, req.user.id, req.user.name, customerName || 'Anonymous']
+      );
+      await client.query('COMMIT');
+    } catch (txErr) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw txErr;
+    } finally {
+      client.release();
+    }
 
     // Fetch updated coupon state to return clean data to frontend
     const updatedRes = await pool.query('SELECT * FROM coupons WHERE id = $1', [c.id]);
@@ -299,7 +235,6 @@ app.post('/api/coupons/redeem', verifyAuth, async (req, res) => {
     });
 
   } catch (err) {
-    await pool.query('ROLLBACK');
     res.status(500).json({ error: err.message });
   }
 });
@@ -321,16 +256,19 @@ app.get('/api/reports', verifyAuth, async (req, res) => {
 
 // --- WIPE EVERYTHING (ADMIN) ---
 app.delete('/api/reports', verifyAdmin, async (req, res) => {
+  const client = await pool.connect();
   try {
-    await pool.query('BEGIN');
-    await pool.query('DELETE FROM redemption_logs');
-    await pool.query('DELETE FROM coupons');
-    await pool.query('COMMIT');
+    await client.query('BEGIN');
+    await client.query('DELETE FROM redemption_logs');
+    await client.query('DELETE FROM coupons');
+    await client.query('COMMIT');
 
     res.json({ message: 'All system data (reports and coupons) wiped successfully.' });
   } catch (err) {
-    await pool.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
   }
 });
 

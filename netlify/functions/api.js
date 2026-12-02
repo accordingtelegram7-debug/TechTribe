@@ -22,7 +22,10 @@ app.use((req, res, next) => {
 });
 
 app.use((req, res, next) => {
-  databaseInitialization ||= initializeDatabase();
+  databaseInitialization ||= initializeDatabase().then((ok) => {
+    // Retry on the next request if initialization failed (e.g. transient DB error)
+    if (!ok) databaseInitialization = undefined;
+  });
   databaseInitialization.then(() => next(), next);
 });
 
