@@ -16,6 +16,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 // PostgreSQL Database Connection Pool
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  ...(process.env.NETLIFY && { ssl: { rejectUnauthorized: false } }),
 });
 // --- AUTOMATIC DATABASE & ADMIN INITIALIZATION ---
 async function initializeDatabase() {
@@ -367,11 +368,14 @@ app.delete('/api/staff/:id', verifyAdmin, async (req, res) => {
   }
 });
 
-const PORT = process.env.PORT || 3000;
+if (require.main === module) {
+  const PORT = process.env.PORT || 3000;
 
-// Initialize database schema first, then start server
-initializeDatabase().then(() => {
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 Chicken Nation Coupons running live on port ${PORT}`);
+  initializeDatabase().then(() => {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`🚀 Chicken Nation Coupons running live on port ${PORT}`);
+    });
   });
-});
+}
+
+module.exports = { app, initializeDatabase };
