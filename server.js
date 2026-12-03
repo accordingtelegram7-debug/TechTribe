@@ -1,4 +1,3 @@
-
 require('dotenv').config();
 const express = require('express');
 const { Pool } = require('pg');
@@ -14,16 +13,52 @@ app.use(express.json());
 app.use(cors());
 app.use(express.static(path.join(__dirname, 'public')));
 
-const connectionString = process.env.NETLIFY_DB_URL || process.env.DATABASE_URL;
+const connectionString = process.env.DATABASE_URL || process.env.NETLIFY_DB_URL;
 const pool = new Pool({
   connectionString,
   ssl: connectionString ? { rejectUnauthorized: false } : false
 });
 
-// --- DEFAULT ADMIN INITIALIZATION ---
+// --- DATABASE & DEFAULT ADMIN INITIALIZATION ---
 async function initializeDatabase() {
   try {
-    // Ensure the default admin account exists (only created when missing)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'STAFF',
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS coupons (
+        id SERIAL PRIMARY KEY,
+        code TEXT UNIQUE NOT NULL,
+        offer_details TEXT NOT NULL,
+        terms_and_conditions TEXT,
+        max_uses INT NOT NULL DEFAULT 1,
+        current_uses INT NOT NULL DEFAULT 0,
+        cooldown_days INT NOT NULL DEFAULT 0,
+        expires_at TIMESTAMPTZ,
+        suffix TEXT NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        last_redeemed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS redemption_logs (
+        id SERIAL PRIMARY KEY,
+        coupon_id INT REFERENCES coupons(id) ON DELETE CASCADE,
+        coupon_code TEXT NOT NULL,
+        staff_id INT REFERENCES users(id) ON DELETE SET NULL,
+        staff_name TEXT,
+        customer_name TEXT,
+        redeemed_at TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+
     const adminEmail = 'admin@chickennation.com';
     const userCheck = await pool.query('SELECT id FROM users WHERE email = $1', [adminEmail]);
 
