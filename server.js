@@ -1,6 +1,8 @@
 require('dotenv').config();
 const express = require('express');
-const { getDatabase } = require('@netlify/database');
+require('dotenv').config();
+const express = require('express');
+const { Pool } = require('pg');
 const cors = require('cors');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
@@ -13,11 +15,11 @@ app.use(express.json());
 app.use(cors());
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Netlify Database (managed Postgres). The connection is configured automatically
-// on Netlify and under `netlify dev`. Tables are created by the SQL migrations in
-// netlify/database/migrations, which Netlify applies on every deploy.
-const connectionString = process.env.NETLIFY_DB_URL || process.env.NETLIFY_DATABASE_URL;
-const pool = getDatabase({ connectionString }).pool;
+const connectionString = process.env.NETLIFY_DB_URL || process.env.DATABASE_URL;
+const pool = new Pool({
+  connectionString,
+  ssl: connectionString ? { rejectUnauthorized: false } : false
+});
 
 // --- DEFAULT ADMIN INITIALIZATION ---
 async function initializeDatabase() {
