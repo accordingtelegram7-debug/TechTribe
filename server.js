@@ -16,7 +16,8 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Netlify Database (managed Postgres). The connection is configured automatically
 // on Netlify and under `netlify dev`. Tables are created by the SQL migrations in
 // netlify/database/migrations, which Netlify applies on every deploy.
-const pool = getDatabase().pool;
+const connectionString = process.env.NETLIFY_DB_URL || process.env.NETLIFY_DATABASE_URL;
+const pool = getDatabase({ connectionString }).pool;
 
 // --- DEFAULT ADMIN INITIALIZATION ---
 async function initializeDatabase() {
